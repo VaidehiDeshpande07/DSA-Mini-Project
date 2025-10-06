@@ -1,0 +1,200 @@
+#include <stdio.h>
+#include <stdlib.h>
+#include <time.h>
+
+#ifdef _WIN32
+  #include <conio.h>
+  #include <windows.h>
+#else
+  #include <unistd.h> // for usleep
+#endif
+
+#define MAX_SEQ 1000
+
+/* ----- Cross-platform helpers ----- */
+void sleep_ms(int ms) {
+#ifdef _WIN32
+    Sleep(ms);
+#else
+    usleep(ms * 1000);
+#endif
+}
+
+void clearScreen() {
+#ifdef _WIN32
+    system("cls");
+#else
+    system("clear");
+#endif
+}
+
+/* ANSI visual helpers (most modern terminals support these) */
+const char *ANSI_RESET = "\x1b[0m";
+const char *ANSI_REVERSE = "\x1b[7m";
+
+/* ----- Queue for correct sequence ----- */
+typedef struct {
+    int data[MAX_SEQ];
+    int front, rear, count;
+} Queue;
+
+void q_init(Queue *q) { q->front = 0; q->rear = -1; q->count = 0; }
+int q_size(Queue *q) { return q->count; }
+int q_isempty(Queue *q) { return q->count == 0; }
+void q_enqueue(Queue *q, int v) {
+    if (q->count < MAX_SEQ) {
+        q->rear = (q->rear + 1) % MAX_SEQ;
+        q->data[q->rear] = v;
+        q->count++;
+    }
+}
+int q_get_at(Queue *q, int idx) { // idx: 0..size-1
+    if (idx < 0 || idx >= q->count) return -1;
+    return q->data[(q->front + idx) % MAX_SEQ];
+}
+
+/* ----- Stack for player input ----- */
+typedef struct {
+    int data[MAX_SEQ];
+    int top;
+} Stack;
+
+void s_init(Stack *s) { s->top = -1; }
+int s_isempty(Stack *s) { return s->top == -1; }
+void s_push(Stack *s, int v) { if (s->top < MAX_SEQ - 1) s->data[++s->top] = v; }
+int s_pop(Stack *s) { if (s->top >= 0) return s->data[s->top--]; return -1; }
+int s_size(Stack *s) { return s->top + 1; }
+
+/* ----- Display grid in terminal; highlight one tile if highlight>0 ----- */
+void printGrid(int rows, int cols, int highlight) {
+    int tile = 1;
+    for (int r = 0; r < rows; r++) {
+        for (int c = 0; c < cols; c++) {
+            if (tile == highlight) {
+                // reversed colors for highlight
+                printf("%s[ %2d ]%s ", ANSI_REVERSE, tile, ANSI_RESET);
+            } else {
+                printf("[ %2d ] ", tile);
+            }
+            tile++;
+        }
+        printf("\n");
+    }
+}
+
+/* ----- Flash sequence: show each tile (highlight) briefly ----- */
+void showSequence(Queue *q, int rows, int cols, int flash_ms) {
+    int n = q_size(q);
+    for (int i = 0; i < n; i++) {
+        int t = q_get_at(q, i);
+        clearScreen();
+        printf("Memorize the sequence:\n\n");
+        printGrid(rows, cols, t);
+        fflush(stdout);
+        sleep_ms(flash_ms);
+        clearScreen();
+        printf("Memorize the sequence:\n\n");
+        printGrid(rows, cols, 0); // normal
+        fflush(stdout);
+        sleep_ms(200);
+    }
+}
+
+/* ----- Main game ----- */
+int main() {
+    srand((unsigned)time(NULL));
+    const int rows = 5, cols = 5;
+    const int tiles = rows * cols;
+    const int flash_ms = 600; // flash duration in ms
+
+    Queue seq;
+    q_init(&seq);
+
+    Stack userStack;
+
+    int level = 0;
+    int playing = 1;
+
+    printf("=== Memory Path Challenge (terminal) ===\n");
+    printf("Grid is %dx%d. Tiles numbered 1..%d\n", rows, cols, tiles);
+    printf("Each round one tile added. Repeat sequence correctly.\n");
+    printf("Input tiles by typing numbers (e.g., 1 5 9) when prompted.\n");
+    printf("Press Enter to start...");
+    getchar();
+
+    while (playing) {
+        level++;
+        // add random tile to sequence
+        int next = (rand() % tiles) + 1;
+        q_enqueue(&seq, next);
+
+        // show sequence
+        showSequence(&seq, rows, cols, flash_ms);
+
+        // get user input
+        s_init(&userStack);
+        printf("\nRound %d - Enter the sequence of %d tiles (one by one):\n", level, q_size(&seq));
+        int valid = 1;
+        for (int i = 0; i < q_size(&seq); i++) {
+            int pick = 0;
+            printf("Tile #%d: ", i + 1);
+            if (scanf("%d", &pick) != 1) {
+                // invalid input: consume rest and treat as wrong
+                valid = 0;
+                // flush stdin
+                int c; while ((c = getchar()) != '\n' && c != EOF);
+                break;
+            }
+            if (pick < 1 || pick > tiles) {
+                valid = 0;
+            }
+            s_push(&userStack, pick);
+        }
+
+        if (!valid) {
+            printf("\nInvalid input. Game Over!\n");
+            break;
+        }
+
+        // convert stack to normal order array (userSeq)
+        int n = s_size(&userStack);
+        int *userSeq = (int *)malloc(sizeof(int) * n);
+        int k = 0;
+        while (!s_isempty(&userStack)) {
+            userSeq[k++] = s_pop(&userStack); // popped in reverse of input
+        }
+        // reverse userSeq to get actual input order
+        for (int i = 0; i < k/2; i++) {
+            int tmp = userSeq[i];
+            userSeq[i] = userSeq[k - 1 - i];
+            userSeq[k - 1 - i] = tmp;
+        }
+
+        // compare with queue
+        int correct = 1;
+        for (int i = 0; i < k; i++) {
+            int expected = q_get_at(&seq, i);
+            if (userSeq[i] != expected) {
+                correct = 0;
+                break;
+            }
+        }
+        free(userSeq);
+
+        if (correct) {
+            printf("\nCorrect! Moving to next round. (Score: %d)\n", level);
+            printf("Press Enter to continue...");
+            getchar(); // consume leftover newline
+            getchar(); // wait for enter
+            continue;
+        } else {
+            printf("\nWrong sequence. Game Over!\n");
+            printf("You reached level %d\n", level);
+            playing = 0;
+            break;
+        }
+    }
+
+    printf("Thanks for playing! Final level: %d\n", level);
+    return 0;
+}
